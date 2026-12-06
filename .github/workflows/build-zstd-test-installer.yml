@@ -1,0 +1,119 @@
+name: Build Zstandard test installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feature/model-viewer-zstd-support"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nahida-zstd-test-installer
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Windows test installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Require the Zstandard feature branch
+        shell: pwsh
+        run: |
+          if ('${{ github.ref }}' -ne 'refs/heads/feature/model-viewer-zstd-support') {
+            throw "Test installers may only be built from feature/model-viewer-zstd-support."
+          }
+
+      - name: Keep temporary files and Go caches on the workspace drive
+        shell: pwsh
+        run: |
+          $goCache = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'go-cache'
+          @(
+            "TEMP=$env:RUNNER_TEMP"
+            "TMP=$env:RUNNER_TEMP"
+            "GOCACHE=$(Join-Path $goCache 'build')"
+            "GOMODCACHE=$(Join-Path $goCache 'mod')"
+          ) | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+
+      - name: Check out complete history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install pinned Task
+        shell: pwsh
+        run: go install github.com/go-task/task/v3/cmd/task@v3.53.1
+
+      - name: Install pinned NSIS
+        shell: pwsh
+        run: choco install nsis --version=3.11 --yes --no-progress
+
+      - name: Install release dependencies
+        shell: pwsh
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate desktop
+        uses: ./.github/actions/validate-desktop
+
+      - name: Build test installer without publishing a release
+        shell: pwsh
+        run: pnpm run release:prepare -- 3.61.0
+
+      - name: Verify packaged executable
+        shell: pwsh
+        run: ./scripts/verify-release-binary.ps1 -Executable bin/nahida-desktop-windows-amd64.exe -AppVersion 3.61.0
+
+      - name: Write installation and backup notes
+        shell: pwsh
+        run: |
+          @(
+            "Nahida Desktop - Zstandard feature test build"
+            "Source commit: $env:GITHUB_SHA"
+            "App version: 3.61.0"
+            ""
+            "IMPORTANT: This is a test installer, not an official public release."
+            "It does not uninstall the existing application or publish a GitHub release."
+            ""
+            "Before installing:"
+            "1. Exit Nahida Desktop completely, including the system tray process."
+            "2. Back up %USERPROFILE%\.nahida-desktop by copying the folder elsewhere."
+            "3. Run the installer and use the same install directory as the existing app."
+            "   The default per-user directory is %LOCALAPPDATA%\Programs\Nahida Desktop."
+            "4. Do not run the old uninstaller as part of this update."
+            ""
+            "The app database and settings are stored separately in %USERPROFILE%\.nahida-desktop."
+            "The installer replaces application files in the selected install directory."
+            "If the existing app was installed to a custom directory, select that exact directory."
+            ""
+            "Test scope: Model Viewer reading .dds.zst, .buf.zst, .vb.zst, and .ib.zst."
+            "This does not enable Zstandard loading in the game runtime itself."
+          ) | Set-Content -LiteralPath bin/TEST-INSTALL-INSTRUCTIONS.txt -Encoding utf8
+
+      - name: Upload test installer and executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: nahida-desktop-zstd-test-${{ github.sha }}
+          path: |
+            bin/nahida-desktop-windows-amd64-installer.exe
+            bin/nahida-desktop-windows-amd64.exe
+            bin/SHA256SUMS
+            bin/TEST-INSTALL-INSTRUCTIONS.txt
+          if-no-files-found: error
+          retention-days: 14
