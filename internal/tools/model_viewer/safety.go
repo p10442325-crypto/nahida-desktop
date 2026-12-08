@@ -34,8 +34,8 @@ func newModelViewerLoadBudget(root string) (*modelViewerLoadBudget, error) {
 		return nil, err
 	}
 	return &modelViewerLoadBudget{
-		root:     filepath.Clean(resolved),
-		seen:     make(map[string]bool),
+		root:       filepath.Clean(resolved),
+		seen:       make(map[string]bool),
 		resolved:   make(map[string]string),
 		totalLimit: maxModelViewerTotalBufferBytes,
 	}, nil
