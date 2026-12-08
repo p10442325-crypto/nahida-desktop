@@ -190,9 +190,10 @@ func detectModelViewerComputeAnimation(
 		pose.Stride != kernel.poseStride {
 		return shapeOnly()
 	}
-	baseSource, baseOK := modelViewerComputeSource(root, base)
-	blendSource, blendOK := modelViewerComputeSource(root, blend)
-	poseSource, poseOK := modelViewerComputeSource(root, pose)
+	sourceSizes := make(map[string]int64)
+	baseSource, baseOK := modelViewerComputeSource(root, base, sourceSizes)
+	blendSource, blendOK := modelViewerComputeSource(root, blend, sourceSizes)
+	poseSource, poseOK := modelViewerComputeSource(root, pose, sourceSizes)
 	if !baseOK || !blendOK || !poseOK || baseSource.ByteLength%int64(kernel.baseStride) != 0 {
 		return shapeOnly()
 	}
@@ -379,6 +380,7 @@ func findModelViewerKnownShapeBase(
 	reachable map[string]bool,
 	resources map[string]modelViewerResource,
 ) (modelViewerResource, ModelViewerComputeBinarySource, int, bool) {
+	sourceSizes := make(map[string]int64)
 	for _, section := range sections {
 		if !strings.EqualFold(section.Header, "CustomShader") ||
 			!reachable[modelViewerNormalizeKey(section.Header+section.Name)] {
@@ -391,7 +393,7 @@ func findModelViewerKnownShapeBase(
 				continue
 			}
 			base, exists := resources[modelViewerNormalizeKey(pass.t50)]
-			source, sourceOK := modelViewerComputeSource(root, base)
+			source, sourceOK := modelViewerComputeSource(root, base, sourceSizes)
 			if exists && sourceOK && source.Stride == stride && source.ByteLength%int64(stride) == 0 {
 				return base, source, int(source.ByteLength / int64(stride)), true
 			}
@@ -442,7 +444,11 @@ func modelViewerResourceMap(resources []modelViewerResource) map[string]modelVie
 	return output
 }
 
-func modelViewerComputeSource(folder string, resource modelViewerResource) (ModelViewerComputeBinarySource, bool) {
+func modelViewerComputeSource(
+	folder string,
+	resource modelViewerResource,
+	sizeCaches ...map[string]int64,
+) (ModelViewerComputeBinarySource, bool) {
 	if resource.Filename == "" || resource.Stride <= 0 {
 		return ModelViewerComputeBinarySource{}, false
 	}
@@ -450,19 +456,28 @@ func modelViewerComputeSource(folder string, resource modelViewerResource) (Mode
 	if err != nil || !platform.SameOrChildPath(folder, path) {
 		return ModelViewerComputeBinarySource{}, false
 	}
+	key := strings.ToLower(path)
+	var sizes map[string]int64
+	if len(sizeCaches) > 0 {
+		sizes = sizeCaches[0]
+	}
+	if size, ok := sizes[key]; ok {
+		if size <= 0 || size%int64(resource.Stride) != 0 {
+			return ModelViewerComputeBinarySource{}, false
+		}
+		return ModelViewerComputeBinarySource{ByteLength: size, Stride: resource.Stride, sourcePath: path}, true
+	}
 	release, err := diskio.Acquire(context.Background(), path)
 	if err != nil {
 		return ModelViewerComputeBinarySource{}, false
 	}
 	defer release()
-	reader, err := openModelViewerResource(context.Background(), path, maxModelViewerBufferFileBytes)
-	if err != nil {
+	size, err := modelViewerResourceDecodedSize(context.Background(), path, maxModelViewerBufferFileBytes)
+	if err != nil || size <= 0 || size%int64(resource.Stride) != 0 {
 		return ModelViewerComputeBinarySource{}, false
 	}
-	size := reader.size
-	_ = reader.Close()
-	if size <= 0 || size%int64(resource.Stride) != 0 {
-		return ModelViewerComputeBinarySource{}, false
+	if sizes != nil {
+		sizes[key] = size
 	}
 	return ModelViewerComputeBinarySource{ByteLength: size, Stride: resource.Stride, sourcePath: path}, true
 }
@@ -536,6 +551,7 @@ func detectModelViewerKnownShapePasses(
 		resourceList = append(resourceList, resource)
 	}
 	aliases := collectModelViewerResourceAliases(sections, resourceList)
+	sourceSizes := make(map[string]int64)
 	for _, section := range sections {
 		if !strings.EqualFold(section.Header, "CustomShader") ||
 			!reachable[modelViewerNormalizeKey(section.Header+section.Name)] {
@@ -557,7 +573,7 @@ func detectModelViewerKnownShapePasses(
 				!platform.SamePathFold(passBase.Filename, base.Filename) {
 				continue
 			}
-			source, sourceOK := modelViewerComputeSource(root, target)
+			source, sourceOK := modelViewerComputeSource(root, target, sourceSizes)
 			if !sourceOK || source.Stride != base.Stride || source.ByteLength != int64(vertexCount*base.Stride) {
 				continue
 			}
