@@ -159,7 +159,6 @@ func modelViewerReadResourceFile(ctx context.Context, path string, limit int64) 
 	return data, ctx.Err()
 }
 
-
 // modelViewerResourceDecodedSize returns the expanded size without retaining the
 // decoded resource. It is used by safety checks and metadata probes that only
 // need a byte length, not the resource contents.
