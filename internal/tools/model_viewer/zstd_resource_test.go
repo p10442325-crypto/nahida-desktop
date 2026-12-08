@@ -140,3 +140,46 @@ func TestModelViewerZstdPrefixReadDoesNotPopulateBufferCache(t *testing.T) {
 		t.Fatalf("size-only probe retained %d files in the buffer cache", len(cache.files))
 	}
 }
+
+func TestModelViewerReadZstdResourceEnforcesSeparateLimits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Bounded.buf.zst")
+	source := bytes.Repeat([]byte{0x4a, 0x7b}, 32<<10)
+	writeModelViewerZstdTestFile(t, path, source)
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := modelViewerReadResourceFileWithLimits(
+		context.Background(), path, info.Size(), int64(len(source)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, source) {
+		t.Fatal("expanded resource differs from its source")
+	}
+	if _, err := modelViewerReadResourceFileWithLimits(
+		context.Background(), path, info.Size(), int64(len(source)-1),
+	); err == nil {
+		t.Fatal("resource exceeding the expanded limit was accepted")
+	}
+	if _, err := modelViewerReadResourceFileWithLimits(
+		context.Background(), path, info.Size()-1, int64(len(source)),
+	); err == nil {
+		t.Fatal("resource exceeding the compressed limit was accepted")
+	}
+}
+
+func TestModelViewerComputeSourceContextStopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, ok := modelViewerComputeSourceContext(ctx, t.TempDir(), modelViewerResource{
+		Name: "MeshPosition", Filename: "Mesh.buf.zst", Stride: 4,
+	})
+	if ok {
+		t.Fatal("compute source was discovered after cancellation")
+	}
+}
