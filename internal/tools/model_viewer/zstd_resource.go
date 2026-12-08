@@ -135,8 +135,90 @@ func openModelViewerResource(
 	}, nil
 }
 
-// modelViewerReadResourceFile reads either representation while enforcing a
-// maximum decoded size. This is also used for textures and overlay assets.
+// modelViewerReadResourceFile reads either representation while enforcing the same
+// limit for the stored file and its expanded contents.
+func modelViewerReadResourceFile(ctx context.Context, path string, limit int64) ([]byte, error) {
+	return modelViewerReadResourceFileWithLimits(ctx, path, limit, limit)
+}
+
+// modelViewerReadResourceFileWithLimits allows compressed files to have a larger
+// on-disk limit than their expanded content. The decoder stops as soon as the
+// decoded limit is exceeded, before allocating the rest of an oversized asset.
+func modelViewerReadResourceFileWithLimits(
+	ctx context.Context,
+	path string,
+	compressedLimit, decodedLimit int64,
+) ([]byte, error) {
+	if compressedLimit <= 0 || decodedLimit <= 0 {
+		return nil, fmt.Errorf("invalid model viewer resource limits: compressed=%d decoded=%d", compressedLimit, decodedLimit)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > compressedLimit {
+		_ = file.Close()
+		return nil, fmt.Errorf("viewer resource is too large or invalid: %s", path)
+	}
+	if !modelViewerIsZstdPath(path) {
+		if info.Size() > decodedLimit {
+			_ = file.Close()
+			return nil, fmt.Errorf("viewer resource exceeds %d bytes: %s", decodedLimit, path)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(
+			modelViewerContextReader{ctx: ctx, reader: file},
+			decodedLimit+1,
+		))
+		closeErr := file.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		if int64(len(data)) > decodedLimit {
+			return nil, fmt.Errorf("viewer resource exceeds %d bytes: %s", decodedLimit, path)
+		}
+		return data, ctx.Err()
+	}
+	decoder, err := zstd.NewReader(
+		file,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxMemory(uint64(decodedLimit)),
+	)
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("open zstd resource %s: %w", path, err)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(
+		modelViewerContextReader{ctx: ctx, reader: decoder},
+		decodedLimit+1,
+	))
+	decoder.Close()
+	closeErr := file.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("decode zstd resource %s: %w", path, readErr)
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if int64(len(data)) > decodedLimit {
+		return nil, fmt.Errorf("expanded viewer resource exceeds %d bytes: %s", decodedLimit, path)
+	}
+	return data, ctx.Err()
+}
+
 func modelViewerReadResourceFile(ctx context.Context, path string, limit int64) ([]byte, error) {
 	reader, err := openModelViewerResource(ctx, path, limit)
 	if err != nil {
