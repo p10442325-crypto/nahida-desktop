@@ -486,18 +486,22 @@ func keepLikelyDiffuseAssignments(
 	return kept
 }
 
-func inspectWwmiTextureHint(filePath string) *wwmiTextureHint {
+func inspectWwmiTextureHint(filePath string, knownDecodedSizes ...int64) *wwmiTextureHint {
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return nil
 	}
 	size := info.Size()
 	if modelViewerIsZstdPath(filePath) {
-		size, err = modelViewerResourceDecodedSize(
-			context.Background(), filePath, maxModelViewerBufferFileBytes,
-		)
-		if err != nil {
-			return nil
+		if len(knownDecodedSizes) > 0 {
+			size = knownDecodedSizes[0]
+		} else {
+			size, err = modelViewerResourceDecodedSize(
+				context.Background(), filePath, maxModelViewerBufferFileBytes,
+			)
+			if err != nil {
+				return nil
+			}
 		}
 	}
 	readPrefix := func(length int) []byte {
