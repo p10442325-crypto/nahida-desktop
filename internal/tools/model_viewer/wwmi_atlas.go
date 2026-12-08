@@ -321,7 +321,9 @@ func newWwmiAtlasInspector(
 		if err != nil || decodedSize > remaining/2 || decodedSize > maxHintDecodeBytes {
 			return wwmiAtlas{}
 		}
-		raw, err := modelViewerReadResourceFile(ctx, path, maxModelViewerBufferFileBytes)
+		raw, err := modelViewerReadResourceFileWithLimits(
+			ctx, path, maxModelViewerBufferFileBytes, maxHintDecodeBytes,
+		)
 		if err != nil || int64(len(raw)) != decodedSize {
 			return wwmiAtlas{}
 		}
