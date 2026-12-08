@@ -3,15 +3,12 @@ package modelviewer
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg" // Decoders for backdrops whose visible area is measured.
 	_ "image/png"
-	"io"
 	"maps"
 	"math"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -215,7 +212,7 @@ func buildModelViewerOverlayMenus(
 ) []ModelViewerOverlayMenu {
 	var menus []ModelViewerOverlayMenu
 	for _, scan := range scans {
-		program := newModelViewerOverlayProgram(folder, scan)
+		program := newModelViewerOverlayProgram(ctx, folder, scan)
 		if program == nil {
 			continue
 		}
@@ -246,8 +243,11 @@ func newModelViewerOverlayProgramBase(folder string, scan modelViewerGeometrySca
 	}
 }
 
-func (p *modelViewerOverlayProgram) loadTextures(folder string, scan modelViewerGeometryScan) {
+func (p *modelViewerOverlayProgram) loadTextures(ctx context.Context, folder string, scan modelViewerGeometryScan) {
 	for _, resource := range scan.resources {
+		if ctx.Err() != nil {
+			return
+		}
 		if resource.Filename == "" {
 			continue
 		}
@@ -255,8 +255,11 @@ func (p *modelViewerOverlayProgram) loadTextures(folder string, scan modelViewer
 		name := modelViewerNormalizeKey(modelViewerTrimResourcePrefix(resource.Name))
 		if err == nil && regularFile(path) {
 			p.textures[name] = path
-			if !modelViewerOverlayKnownImageExtension(path) && modelViewerOverlayImageType(path) != "" {
-				p.renamedImages[path] = true
+			if !modelViewerOverlayKnownImageExtension(path) {
+				imageType, imageErr := modelViewerOverlayImageType(ctx, path)
+				if imageErr == nil && imageType != "" {
+					p.renamedImages[path] = true
+				}
 			}
 		} else {
 			p.missingTextures[name] = true
@@ -264,7 +267,7 @@ func (p *modelViewerOverlayProgram) loadTextures(folder string, scan modelViewer
 	}
 }
 
-func newModelViewerOverlayProgram(folder string, scan modelViewerGeometryScan) *modelViewerOverlayProgram {
+func newModelViewerOverlayProgram(ctx context.Context, folder string, scan modelViewerGeometryScan) *modelViewerOverlayProgram {
 	program := newModelViewerOverlayProgramBase(folder, scan)
 	var clickKey *modINISection
 	for index := range scan.sections {
@@ -312,7 +315,7 @@ func newModelViewerOverlayProgram(folder string, scan modelViewerGeometryScan) *
 	if len(program.targets) == 0 {
 		return nil
 	}
-	program.loadTextures(folder, scan)
+	program.loadTextures(ctx, folder, scan)
 	return program
 }
 
