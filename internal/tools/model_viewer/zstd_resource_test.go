@@ -95,7 +95,6 @@ func TestModelViewerReadZstdResourceIsBoundedAndDoesNotModifySource(t *testing.T
 	}
 }
 
-
 func TestModelViewerZstdDecodedSizeUsesExpandedBytes(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "Large.buf.zst")
