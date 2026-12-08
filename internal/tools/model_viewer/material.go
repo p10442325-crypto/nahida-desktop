@@ -816,6 +816,24 @@ func decodeModelViewerDDSHintContext(ctx context.Context, path string, size int6
 	return decodeModelViewerDDSWithMipContext(ctx, path, size, wwmiHintMipmap)
 }
 
+func decodeModelViewerDDSHintBytes(raw []byte) (*image.NRGBA, error) {
+	if len(raw) >= 20 {
+		if _, _, err := modelViewerTextureDimensions(raw[:20], ".dds"); err != nil {
+			return nil, err
+		}
+	}
+	reader, err := newModelViewerDDSReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return nil, err
+	}
+	metadata := reader.Metadata()
+	if metadata.Depth != 1 {
+		return nil, fmt.Errorf("viewer texture must be two-dimensional: depth=%d", metadata.Depth)
+	}
+	mipmap, targetWidth, targetHeight := wwmiHintMipmap(metadata.Width, metadata.Height, metadata.Mipmaps)
+	return decodeModelViewerDDSMip(reader, mipmap, targetWidth, targetHeight)
+}
+
 func decodeModelViewerDDSWithMip(
 	path string,
 	size int64,
