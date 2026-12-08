@@ -492,18 +492,15 @@ func inspectWwmiTextureHint(filePath string) *wwmiTextureHint {
 		return nil
 	}
 	size := info.Size()
-	var zstdData []byte
 	if modelViewerIsZstdPath(filePath) {
-		zstdData, err = modelViewerReadResourceFile(context.Background(), filePath, maxModelViewerBufferFileBytes)
+		size, err = modelViewerResourceDecodedSize(
+			context.Background(), filePath, maxModelViewerBufferFileBytes,
+		)
 		if err != nil {
 			return nil
 		}
-		size = int64(len(zstdData))
 	}
 	readPrefix := func(length int) []byte {
-		if zstdData != nil {
-			return zstdData[:min(len(zstdData), length)]
-		}
 		return readFilePrefix(filePath, length)
 	}
 	ext := modelViewerResourceExtension(filePath)
@@ -512,9 +509,11 @@ func inspectWwmiTextureHint(filePath string) *wwmiTextureHint {
 		if size > maxHintDecodeBytes || area > maxHintDecodeArea {
 			return &wwmiTextureHint{SRGB: true, ColorSpace: "srgb", Area: area, Bytes: size}
 		}
-		raw := zstdData
+		var raw []byte
 		var readErr error
-		if raw == nil {
+		if modelViewerIsZstdPath(filePath) {
+			raw, readErr = modelViewerReadResourceFile(context.Background(), filePath, maxModelViewerBufferFileBytes)
+		} else {
 			raw, readErr = os.ReadFile(filePath)
 		}
 		if readErr != nil {
@@ -768,21 +767,13 @@ func analyzeRGBA(data []byte, width, height int) wwmiRGBAAnalysis {
 }
 
 func readFilePrefix(path string, length int) []byte {
-	if modelViewerIsZstdPath(path) {
-		raw, err := modelViewerReadResourceFile(context.Background(), path, maxModelViewerBufferFileBytes)
-		if err != nil {
-			return nil
-		}
-		return raw[:min(len(raw), length)]
-	}
-	file, err := os.Open(path)
+	prefix, err := modelViewerReadResourcePrefix(
+		context.Background(), path, length, maxModelViewerBufferFileBytes,
+	)
 	if err != nil {
 		return nil
 	}
-	defer func() { _ = file.Close() }()
-	buf := make([]byte, length)
-	n, _ := file.Read(buf)
-	return buf[:n]
+	return prefix
 }
 
 func viewerResourcePath(modDir, relative string) string {
