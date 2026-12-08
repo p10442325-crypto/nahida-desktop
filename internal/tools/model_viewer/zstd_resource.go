@@ -219,28 +219,6 @@ func modelViewerReadResourceFileWithLimits(
 	return data, ctx.Err()
 }
 
-func modelViewerReadResourceFile(ctx context.Context, path string, limit int64) ([]byte, error) {
-	reader, err := openModelViewerResource(ctx, path, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = reader.Close() }()
-	if reader.decoded {
-		return reader.data, ctx.Err()
-	}
-	data, err := io.ReadAll(io.LimitReader(
-		modelViewerContextReader{ctx: ctx, reader: reader},
-		limit+1,
-	))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("viewer resource exceeds %d bytes: %s", limit, path)
-	}
-	return data, ctx.Err()
-}
-
 // modelViewerResourceDecodedSize returns the expanded size without retaining the
 // decoded resource. It is used by safety checks and metadata probes that only
 // need a byte length, not the resource contents.
