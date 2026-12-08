@@ -321,20 +321,16 @@ func newWwmiAtlasInspector(
 		if err != nil || decodedSize > remaining/2 || decodedSize > maxHintDecodeBytes {
 			return wwmiAtlas{}
 		}
-
-		// Linear maps are rejected from the header alone, so they cost no decode budget.
-		if srgb := parseDdsSrgbState(readFilePrefix(path, 148)); srgb != nil && !*srgb {
+		raw, err := modelViewerReadResourceFile(ctx, path, maxModelViewerBufferFileBytes)
+		if err != nil || int64(len(raw)) != decodedSize {
 			return wwmiAtlas{}
 		}
+		hint, pixels := inspectWwmiDDSHintBytes(raw)
+		if hint == nil || pixels == nil || hint.Area > maxHintDecodeArea || !isLikelyWwmiDiffuse(*hint) {
+			return wwmiAtlas{}
+		}
+		// Account for the decoded resource and the retained mip pixels in the shared budget.
 		remaining -= decodedSize * 2
-		hint := inspectWwmiTextureHint(path, decodedSize)
-		if hint == nil || hint.Area > maxHintDecodeArea || !isLikelyWwmiDiffuse(*hint) {
-			return wwmiAtlas{}
-		}
-		pixels, err := decodeModelViewerDDSHint(path, hint.Bytes)
-		if err != nil {
-			return wwmiAtlas{}
-		}
 		found := wwmiAtlas{hint: hint, pixels: pixels}
 		cache[file] = found
 		return found
