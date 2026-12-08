@@ -327,7 +327,7 @@ func newWwmiAtlasInspector(
 			return wwmiAtlas{}
 		}
 		remaining -= decodedSize * 2
-		hint := inspectWwmiTextureHint(path)
+		hint := inspectWwmiTextureHint(path, decodedSize)
 		if hint == nil || hint.Area > maxHintDecodeArea || !isLikelyWwmiDiffuse(*hint) {
 			return wwmiAtlas{}
 		}
