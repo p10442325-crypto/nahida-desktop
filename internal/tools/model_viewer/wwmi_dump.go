@@ -507,8 +507,8 @@ func inspectWwmiTextureHint(filePath string, knownDecodedSizes ...int64) *wwmiTe
 	ext := modelViewerResourceExtension(filePath)
 	var decodedDDS []byte
 	if modelViewerIsZstdPath(filePath) && ext == ".dds" && size <= maxHintDecodeBytes {
-		decodedDDS, err = modelViewerReadResourceFile(
-			context.Background(), filePath, maxModelViewerBufferFileBytes,
+		decodedDDS, err = modelViewerReadResourceFileWithLimits(
+			context.Background(), filePath, maxModelViewerBufferFileBytes, maxHintDecodeBytes,
 		)
 		if err != nil || int64(len(decodedDDS)) != size {
 			return nil
@@ -528,7 +528,9 @@ func inspectWwmiTextureHint(filePath string, knownDecodedSizes ...int64) *wwmiTe
 		var raw []byte
 		var readErr error
 		if modelViewerIsZstdPath(filePath) {
-			raw, readErr = modelViewerReadResourceFile(context.Background(), filePath, maxModelViewerBufferFileBytes)
+			raw, readErr = modelViewerReadResourceFileWithLimits(
+				context.Background(), filePath, maxModelViewerBufferFileBytes, maxHintDecodeBytes,
+			)
 		} else {
 			raw, readErr = os.ReadFile(filePath)
 		}
