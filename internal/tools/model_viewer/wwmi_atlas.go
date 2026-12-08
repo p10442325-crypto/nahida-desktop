@@ -6,7 +6,6 @@ import (
 	"image"
 	"maps"
 	"math"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -318,8 +317,8 @@ func newWwmiAtlasInspector(
 			return wwmiAtlas{}
 		}
 		defer release()
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > remaining/2 || info.Size() > maxHintDecodeBytes {
+		decodedSize, err := modelViewerResourceDecodedSize(ctx, path, maxModelViewerBufferFileBytes)
+		if err != nil || decodedSize > remaining/2 || decodedSize > maxHintDecodeBytes {
 			return wwmiAtlas{}
 		}
 
@@ -327,7 +326,7 @@ func newWwmiAtlasInspector(
 		if srgb := parseDdsSrgbState(readFilePrefix(path, 148)); srgb != nil && !*srgb {
 			return wwmiAtlas{}
 		}
-		remaining -= info.Size() * 2
+		remaining -= decodedSize * 2
 		hint := inspectWwmiTextureHint(path)
 		if hint == nil || hint.Area > maxHintDecodeArea || !isLikelyWwmiDiffuse(*hint) {
 			return wwmiAtlas{}
