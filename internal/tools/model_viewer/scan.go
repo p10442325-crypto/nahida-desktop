@@ -1186,7 +1186,7 @@ func attachModelViewerDirectPositionOverrides(
 			if err != nil {
 				continue
 			}
-			data, err := cache.read(sourcePath)
+			sourceBytes, err := cache.resourceSize(sourcePath)
 			if err != nil {
 				continue
 			}
@@ -1209,7 +1209,7 @@ func attachModelViewerDirectPositionOverrides(
 					conditions:  cloneModelViewerDNF(assignment.conditions),
 					sourcePath:  sourcePath,
 					stride:      stride,
-					sourceBytes: int64(len(data)),
+					sourceBytes: sourceBytes,
 				},
 			)
 		}
