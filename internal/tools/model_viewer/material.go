@@ -604,10 +604,6 @@ func decodeModelViewerTextureSource(ctx context.Context, path string) (*modelVie
 
 // readModelViewerTextureFile checks and reads through one handle, so a file replaced or grown after
 // the caller's stat cannot push the read past the size limit.
-func readModelViewerTextureFile(path string) ([]byte, error) {
-	return readModelViewerTextureFileContext(context.Background(), path)
-}
-
 func readModelViewerTextureFileContext(ctx context.Context, path string) ([]byte, error) {
 	return modelViewerReadResourceFile(ctx, path, maxModelViewerBufferFileBytes)
 }
