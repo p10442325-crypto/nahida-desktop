@@ -504,10 +504,22 @@ func inspectWwmiTextureHint(filePath string, knownDecodedSizes ...int64) *wwmiTe
 			}
 		}
 	}
+	ext := modelViewerResourceExtension(filePath)
+	var decodedDDS []byte
+	if modelViewerIsZstdPath(filePath) && ext == ".dds" && size <= maxHintDecodeBytes {
+		decodedDDS, err = modelViewerReadResourceFile(
+			context.Background(), filePath, maxModelViewerBufferFileBytes,
+		)
+		if err != nil || int64(len(decodedDDS)) != size {
+			return nil
+		}
+	}
 	readPrefix := func(length int) []byte {
+		if decodedDDS != nil {
+			return decodedDDS[:min(length, len(decodedDDS))]
+		}
 		return readFilePrefix(filePath, length)
 	}
-	ext := modelViewerResourceExtension(filePath)
 	if ext == ".png" {
 		area := pngIhdrArea(readPrefix(24))
 		if size > maxHintDecodeBytes || area > maxHintDecodeArea {
@@ -575,7 +587,13 @@ func inspectWwmiTextureHint(filePath string, knownDecodedSizes ...int64) *wwmiTe
 
 	// The hint samples a bounded number of texels, so even an 8K atlas without
 	// mips is cheap to analyze, and ranking it against other dumps needs the result.
-	decoded, decodeErr := decodeModelViewerDDSHint(filePath, size)
+	var decoded *image.NRGBA
+	var decodeErr error
+	if decodedDDS != nil {
+		decoded, decodeErr = decodeModelViewerDDSHintBytes(decodedDDS)
+	} else {
+		decoded, decodeErr = decodeModelViewerDDSHint(filePath, size)
+	}
 	if decodeErr != nil {
 		if texturePixelCount(width, height) > uint64(maxHintDecodeArea) || size > maxHintDecodeBytes {
 			return unanalyzed
@@ -583,6 +601,44 @@ func inspectWwmiTextureHint(filePath string, knownDecodedSizes ...int64) *wwmiTe
 		return nil
 	}
 	return hintFromAnalysis(analyzeNRGBA(decoded), colorSpace, area, size)
+}
+
+func inspectWwmiDDSHintBytes(raw []byte) (*wwmiTextureHint, *image.NRGBA) {
+	size := int64(len(raw))
+	if len(raw) < 128 {
+		return nil, nil
+	}
+	header := raw[:min(148, len(raw))]
+	width := binary.LittleEndian.Uint32(header[16:20])
+	height := binary.LittleEndian.Uint32(header[12:16])
+	area := textureArea(width, height)
+	fourcc := string(header[84:88])
+	dxgi := uint32(0xFFFFFFFF)
+	if fourcc == "DX10" && len(header) >= 132 {
+		dxgi = binary.LittleEndian.Uint32(header[128:132])
+	}
+	colorSpace := "unknown"
+	if srgbState := parseDdsSrgbState(header); srgbState != nil {
+		if *srgbState {
+			colorSpace = "srgb"
+		} else {
+			colorSpace = "linear"
+		}
+	}
+	packedFormat := ddsPackedFourCC[fourcc] || ddsPackedDXGI[dxgi]
+	unanalyzed := &wwmiTextureHint{
+		SRGB: colorSpace == "srgb", ColorSpace: colorSpace, Area: area, Bytes: size,
+		IsLikelyNormal: packedFormat, IsLikelyPacked: packedFormat,
+	}
+	if colorSpace == "linear" || packedFormat || size > maxHintDecodeBytes ||
+		texturePixelCount(width, height) > uint64(maxHintDecodeArea) {
+		return unanalyzed, nil
+	}
+	pixels, err := decodeModelViewerDDSHintBytes(raw)
+	if err != nil {
+		return nil, nil
+	}
+	return hintFromAnalysis(analyzeNRGBA(pixels), colorSpace, area, size), pixels
 }
 
 func parseDdsSrgbState(header []byte) *bool {
