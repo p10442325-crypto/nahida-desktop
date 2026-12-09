@@ -673,7 +673,7 @@ func modelViewerDDSHintMipAvailable(header []byte, size int64, width, height uin
 			blockBytes = 16
 		case 2:
 			bytesPerPixel = 16
-		case 10:
+		case 10, 11:
 			bytesPerPixel = 8
 		case 28, 29, 87, 88, 91, 93:
 			bytesPerPixel = 4
@@ -700,7 +700,14 @@ func modelViewerDDSHintMipAvailable(header []byte, size int64, width, height uin
 		}
 	}
 
-	mipmap, _, _ := wwmiHintMipmap(width, height, binary.LittleEndian.Uint32(header[28:32]))
+	mipCount := uint32(1)
+	if binary.LittleEndian.Uint32(header[8:12])&0x20000 != 0 {
+		mipCount = binary.LittleEndian.Uint32(header[28:32])
+		if mipCount == 0 {
+			mipCount = 1
+		}
+	}
+	mipmap, _, _ := wwmiHintMipmap(width, height, mipCount)
 	for level := uint32(0); level <= mipmap; level++ {
 		var levelBytes uint64
 		if blockBytes != 0 {
