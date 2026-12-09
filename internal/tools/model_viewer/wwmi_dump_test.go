@@ -199,6 +199,7 @@ func TestModelViewerDDSHintMipAvailableHonorsHeaderFlagsAndDXGIFormats(t *testin
 	}
 
 	t.Run("ignores mip count without DDSD_MIPMAPCOUNT", func(t *testing.T) {
+		t.Parallel()
 		header := makeHeader(512, 512, 28, 2, 0x1007)
 		baseMipBytes := int64(512 * 512 * 4)
 		if !modelViewerDDSHintMipAvailable(header, int64(len(header))+baseMipBytes, 512, 512) {
@@ -207,6 +208,7 @@ func TestModelViewerDDSHintMipAvailableHonorsHeaderFlagsAndDXGIFormats(t *testin
 	})
 
 	t.Run("requires the declared mip when DDSD_MIPMAPCOUNT is set", func(t *testing.T) {
+		t.Parallel()
 		header := makeHeader(512, 512, 28, 2, 0x21007)
 		baseMipBytes := int64(512 * 512 * 4)
 		if modelViewerDDSHintMipAvailable(header, int64(len(header))+baseMipBytes, 512, 512) {
@@ -215,6 +217,7 @@ func TestModelViewerDDSHintMipAvailableHonorsHeaderFlagsAndDXGIFormats(t *testin
 	})
 
 	t.Run("accepts DXGI R16G16B16A16_UNORM", func(t *testing.T) {
+		t.Parallel()
 		header := makeHeader(1, 1, 11, 1, 0x1007)
 		if !modelViewerDDSHintMipAvailable(header, int64(len(header))+8, 1, 1) {
 			t.Fatal("8-byte DXGI format 11 mip was rejected")
