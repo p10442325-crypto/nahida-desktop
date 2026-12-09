@@ -4,10 +4,10 @@ import (
 	"container/list"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"sync"
 
 	"nahida.live/desktop/internal/diskio"
@@ -160,20 +160,16 @@ func readModelViewerVariantPositions(
 	}
 	defer release()
 
-	file, err := os.Open(source.sourcePath)
+	file, err := openModelViewerResource(ctx, source.sourcePath, maxModelViewerBufferFileBytes)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() != source.sourceBytes {
+	if file.size != source.sourceBytes {
 		return nil, fmt.Errorf(
 			"position source size changed: expected %d, received %d",
 			source.sourceBytes,
-			info.Size(),
+			file.size,
 		)
 	}
 	count := vertexCount
@@ -200,7 +196,7 @@ func readModelViewerVariantPositions(
 		offset := int64(index) * int64(source.stride)
 		if offset < chunkStart || offset+12 > chunkEnd {
 			n, readErr := file.ReadAt(chunk, offset)
-			if readErr != nil && readErr != io.EOF {
+			if readErr != nil && !errors.Is(readErr, io.EOF) {
 				return nil, readErr
 			}
 			chunkStart, chunkEnd = offset, offset+int64(n)

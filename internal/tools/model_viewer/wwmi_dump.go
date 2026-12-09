@@ -2,7 +2,9 @@ package modelviewer
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/draw"
 	"image/png"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/samber/lo"
 
+	"nahida.live/desktop/internal/diskio"
 	"nahida.live/desktop/internal/platform"
 )
 
@@ -157,13 +160,14 @@ func meshHasBoundAuthoredDiffuse(mesh *modelViewerDirectMesh) bool {
 	return mesh != nil && mesh.textureAuthored && mesh.textureDefaultFile != ""
 }
 
-// attachRenamedDumpDiffuse binds hash replacements renamed from their dump name
+// attachRenamedDumpDiffuseContext binds hash replacements renamed from their dump name
 // to a role name such as BodyDiffuseTexture.dds. They outrank the Components-
 // files, whose only sRGB entry can be an overlay or emission mask. The name lists
 // no components, so the part toggle sharing its stem ($Body) finds the first one;
 // components sharing that one's largest dump map use the same atlas and join it,
 // unless they have a dedicated sRGB dump texture of their own.
-func attachRenamedDumpDiffuse(
+func attachRenamedDumpDiffuseContext(
+	ctx context.Context,
 	meshes []modelViewerDirectMesh,
 	sections []modINISection,
 	resources []modelViewerResource,
@@ -227,7 +231,7 @@ func attachRenamedDumpDiffuse(
 		slot := &slots[index]
 		for _, seed := range seedsBySlot[slot] {
 			for _, component := range largestDumpGroup(resources, seed, modDir) {
-				if len(pending(component)) > 0 && !hasDedicatedDumpDiffuse(resources, component, modDir) {
+				if len(pending(component)) > 0 && !hasDedicatedDumpDiffuseContext(ctx, resources, component, modDir) {
 					apply(component, slot)
 				}
 			}
@@ -265,7 +269,11 @@ func largestDumpGroup(resources []modelViewerResource, component, modDir string)
 	return group
 }
 
-func hasDedicatedDumpDiffuse(resources []modelViewerResource, component, modDir string) bool {
+func hasDedicatedDumpDiffuseContext(
+	ctx context.Context,
+	resources []modelViewerResource,
+	component, modDir string,
+) bool {
 	return slices.ContainsFunc(resources, func(resource modelViewerResource) bool {
 		match := wwmiDumpTexRE.FindStringSubmatch(slashPath(resource.Filename))
 		if match == nil || match[1] != component {
@@ -275,12 +283,16 @@ func hasDedicatedDumpDiffuse(resources []modelViewerResource, component, modDir 
 		if resolved == "" {
 			return false
 		}
-		hint := inspectWwmiTextureHint(resolved)
+		hint := inspectWwmiTextureHintContext(ctx, resolved)
 		return hint != nil && hint.SRGB && isLikelyWwmiDiffuse(*hint)
 	})
 }
 
 func attachWwmiDumpTextures(meshes []modelViewerDirectMesh, resources []modelViewerResource, modDir string) {
+	attachWwmiDumpTexturesContext(context.Background(), meshes, resources, modDir)
+}
+
+func attachWwmiDumpTexturesContext(ctx context.Context, meshes []modelViewerDirectMesh, resources []modelViewerResource, modDir string) {
 	targets := make([]*modelViewerDirectMesh, 0)
 	for index := range meshes {
 		mesh := &meshes[index]
@@ -305,7 +317,7 @@ func attachWwmiDumpTextures(meshes []modelViewerDirectMesh, resources []modelVie
 		if cached, ok := hintCache[resolved]; ok {
 			return cached
 		}
-		hint := inspectWwmiTextureHint(resolved)
+		hint := inspectWwmiTextureHintContext(ctx, resolved)
 		hintCache[resolved] = hint
 		return hint
 	}
@@ -485,19 +497,57 @@ func keepLikelyDiffuseAssignments(
 	return kept
 }
 
-func inspectWwmiTextureHint(filePath string) *wwmiTextureHint {
+func inspectWwmiTextureHint(filePath string, knownDecodedSizes ...int64) *wwmiTextureHint {
+	return inspectWwmiTextureHintContext(context.Background(), filePath, knownDecodedSizes...)
+}
+
+func inspectWwmiTextureHintContext(ctx context.Context, filePath string, knownDecodedSizes ...int64) *wwmiTextureHint {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	release, err := diskio.Acquire(ctx, filePath)
+	if err != nil {
+		return nil
+	}
+	defer release()
+	if err := ctx.Err(); err != nil {
+		return nil
+	}
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return nil
 	}
 	size := info.Size()
-	ext := strings.ToLower(filepath.Ext(filePath))
+	if modelViewerIsZstdPath(filePath) {
+		if len(knownDecodedSizes) > 0 {
+			size = knownDecodedSizes[0]
+		} else {
+			size, err = modelViewerResourceDecodedSize(
+				ctx, filePath, maxModelViewerBufferFileBytes,
+			)
+			if err != nil {
+				return nil
+			}
+		}
+	}
+	ext := modelViewerResourceExtension(filePath)
+	readPrefix := func(length int) []byte {
+		prefix, readErr := modelViewerReadResourcePrefix(ctx, filePath, length, maxModelViewerBufferFileBytes)
+		if readErr != nil {
+			return nil
+		}
+		return prefix
+	}
 	if ext == ".png" {
-		area := pngIhdrArea(readFilePrefix(filePath, 24))
+		area := pngIhdrArea(readPrefix(24))
 		if size > maxHintDecodeBytes || area > maxHintDecodeArea {
 			return &wwmiTextureHint{SRGB: true, ColorSpace: "srgb", Area: area, Bytes: size}
 		}
-		raw, readErr := os.ReadFile(filePath)
+		var raw []byte
+		var readErr error
+		raw, readErr = modelViewerReadResourceFileWithLimits(
+			ctx, filePath, maxModelViewerBufferFileBytes, maxHintDecodeBytes,
+		)
 		if readErr != nil {
 			return nil
 		}
@@ -517,7 +567,7 @@ func inspectWwmiTextureHint(filePath string) *wwmiTextureHint {
 		return &wwmiTextureHint{ColorSpace: "unknown", Bytes: size}
 	}
 
-	header := readFilePrefix(filePath, int(min(int64(148), size)))
+	header := readPrefix(int(min(int64(148), size)))
 	if len(header) < 128 {
 		return &wwmiTextureHint{ColorSpace: "unknown", Bytes: size}
 	}
@@ -551,16 +601,178 @@ func inspectWwmiTextureHint(filePath string) *wwmiTextureHint {
 		return unanalyzed
 	}
 
-	// The hint samples a bounded number of texels, so even an 8K atlas without
-	// mips is cheap to analyze, and ranking it against other dumps needs the result.
-	decoded, decodeErr := decodeModelViewerDDSHint(filePath, size)
-	if decodeErr != nil {
+	// Do not decode a header-only or truncated DDS. Many mods contain placeholder
+	// headers, and their declared color space is still useful for slot selection.
+	// A complete large atlas can still be sampled from its base mip or selected mip.
+	if !modelViewerDDSHintMipAvailable(header, size, width, height) {
+		return unanalyzed
+	}
+
+	// A regular DDS can be sampled through ReaderAt without retaining its full
+	// payload: the decoder reads the selected mip and downsamples it to the
+	// bounded analysis size. Keep the tighter full-buffer cap for .zst, whose
+	// current seekable resource reader expands the compressed asset in memory.
+	isZstd := modelViewerIsZstdPath(filePath)
+	if isZstd {
 		if texturePixelCount(width, height) > uint64(maxHintDecodeArea) || size > maxHintDecodeBytes {
 			return unanalyzed
 		}
+	} else if texturePixelCount(width, height) > uint64(maxModelViewerTextureInputPixels) ||
+		size > maxModelViewerBufferFileBytes {
+		return unanalyzed
+	}
+
+	var decoded *image.NRGBA
+	var decodeErr error
+	if isZstd {
+		var raw []byte
+		raw, decodeErr = modelViewerReadResourceFileWithLimits(
+			ctx, filePath, maxModelViewerBufferFileBytes, maxHintDecodeBytes,
+		)
+		if decodeErr == nil && int64(len(raw)) != size {
+			decodeErr = fmt.Errorf("expanded DDS size changed: expected %d, received %d", size, len(raw))
+		}
+		if decodeErr == nil {
+			decoded, decodeErr = decodeModelViewerDDSHintBytes(raw)
+		}
+	} else {
+		decoded, decodeErr = decodeModelViewerDDSHintContext(ctx, filePath, size)
+	}
+	if decodeErr != nil {
 		return nil
 	}
 	return hintFromAnalysis(analyzeNRGBA(decoded), colorSpace, area, size)
+}
+
+// modelViewerDDSHintMipAvailable reports whether the selected mip's stored
+// bytes are present. It keeps metadata-only DDS placeholders useful without
+// trying to decode a missing payload, while allowing oversized base mips to
+// be sampled when the file actually contains the data.
+func modelViewerDDSHintMipAvailable(header []byte, size int64, width, height uint32) bool {
+	if len(header) < 128 || size < 128 || width == 0 || height == 0 {
+		return false
+	}
+
+	const maxUint64 = ^uint64(0)
+	var blockBytes, bytesPerPixel uint64
+	dataOffset := uint64(128)
+	fourcc := string(header[84:88])
+	if fourcc == "DX10" {
+		if len(header) < 148 {
+			return false
+		}
+		dataOffset = 148
+		switch binary.LittleEndian.Uint32(header[128:132]) {
+		case 70, 71, 72:
+			blockBytes = 8
+		case 73, 74, 75, 76, 77, 78:
+			blockBytes = 16
+		case 79, 80, 81:
+			blockBytes = 8
+		case 82, 83, 84, 94, 95, 96, 97, 98, 99:
+			blockBytes = 16
+		case 2:
+			bytesPerPixel = 16
+		case 10, 11:
+			bytesPerPixel = 8
+		case 28, 29, 87, 88, 91, 93:
+			bytesPerPixel = 4
+		case 49:
+			bytesPerPixel = 2
+		case 61:
+			bytesPerPixel = 1
+		default:
+			return false
+		}
+	} else {
+		switch fourcc {
+		case "DXT1", "ATI1", "BC4U", "BC4S":
+			blockBytes = 8
+		case "DXT2", "DXT3", "DXT4", "DXT5", "ATI2", "BC5U", "BC5S":
+			blockBytes = 16
+		default:
+			pixelFlags := binary.LittleEndian.Uint32(header[80:84])
+			bitsPerPixel := binary.LittleEndian.Uint32(header[88:92])
+			if pixelFlags&0x40 == 0 || bitsPerPixel == 0 || bitsPerPixel > 128 {
+				return false
+			}
+			bytesPerPixel = uint64((bitsPerPixel + 7) / 8)
+		}
+	}
+
+	mipCount := uint32(1)
+	if binary.LittleEndian.Uint32(header[8:12])&0x20000 != 0 {
+		mipCount = binary.LittleEndian.Uint32(header[28:32])
+		if mipCount == 0 {
+			mipCount = 1
+		}
+	}
+	mipmap, _, _ := wwmiHintMipmap(width, height, mipCount)
+	for level := uint32(0); level <= mipmap; level++ {
+		var levelBytes uint64
+		if blockBytes != 0 {
+			blocksX := (uint64(width) + 3) / 4
+			blocksY := (uint64(height) + 3) / 4
+			if blocksX != 0 && blocksY > maxUint64/blocksX {
+				return false
+			}
+			blocks := blocksX * blocksY
+			if blocks > maxUint64/blockBytes {
+				return false
+			}
+			levelBytes = blocks * blockBytes
+		} else {
+			pixels := uint64(width) * uint64(height)
+			if pixels > maxUint64/bytesPerPixel {
+				return false
+			}
+			levelBytes = pixels * bytesPerPixel
+		}
+		if dataOffset > uint64(size) || levelBytes > uint64(size)-dataOffset {
+			return false
+		}
+		dataOffset += levelBytes
+		width, height = max(uint32(1), width/2), max(uint32(1), height/2)
+	}
+	return true
+}
+
+func inspectWwmiDDSHintBytes(raw []byte) (*wwmiTextureHint, *image.NRGBA) {
+	size := int64(len(raw))
+	if len(raw) < 128 {
+		return nil, nil
+	}
+	header := raw[:min(148, len(raw))]
+	width := binary.LittleEndian.Uint32(header[16:20])
+	height := binary.LittleEndian.Uint32(header[12:16])
+	area := textureArea(width, height)
+	fourcc := string(header[84:88])
+	dxgi := uint32(0xFFFFFFFF)
+	if fourcc == "DX10" && len(header) >= 132 {
+		dxgi = binary.LittleEndian.Uint32(header[128:132])
+	}
+	colorSpace := "unknown"
+	if srgbState := parseDdsSrgbState(header); srgbState != nil {
+		if *srgbState {
+			colorSpace = "srgb"
+		} else {
+			colorSpace = "linear"
+		}
+	}
+	packedFormat := ddsPackedFourCC[fourcc] || ddsPackedDXGI[dxgi]
+	unanalyzed := &wwmiTextureHint{
+		SRGB: colorSpace == "srgb", ColorSpace: colorSpace, Area: area, Bytes: size,
+		IsLikelyNormal: packedFormat, IsLikelyPacked: packedFormat,
+	}
+	if colorSpace == "linear" || packedFormat || size > maxHintDecodeBytes ||
+		texturePixelCount(width, height) > uint64(maxHintDecodeArea) {
+		return unanalyzed, nil
+	}
+	pixels, err := decodeModelViewerDDSHintBytes(raw)
+	if err != nil {
+		return nil, nil
+	}
+	return hintFromAnalysis(analyzeNRGBA(pixels), colorSpace, area, size), pixels
 }
 
 func parseDdsSrgbState(header []byte) *bool {
@@ -749,14 +961,13 @@ func analyzeRGBA(data []byte, width, height int) wwmiRGBAAnalysis {
 }
 
 func readFilePrefix(path string, length int) []byte {
-	file, err := os.Open(path)
+	prefix, err := modelViewerReadResourcePrefix(
+		context.Background(), path, length, maxModelViewerBufferFileBytes,
+	)
 	if err != nil {
 		return nil
 	}
-	defer func() { _ = file.Close() }()
-	buf := make([]byte, length)
-	n, _ := file.Read(buf)
-	return buf[:n]
+	return prefix
 }
 
 func viewerResourcePath(modDir, relative string) string {

@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"nahida.live/desktop/internal/diskio"
 	"nahida.live/desktop/internal/infra"
 )
 
@@ -190,6 +191,40 @@ func (t *Service) storeModelViewerTexture(
 
 	traits := profile.traits()
 	directURL := t.protocol.LocalFileURL(texture.Path, true)
+	if modelViewerIsZstdPath(texture.Path) {
+		directID := "tex-dds-zstd:" + id
+		var directErr error
+		directURL, directErr = t.protocol.StoreMemoryLoader(
+			sessionID,
+			directID,
+			func(loadCtx context.Context) ([]byte, error) {
+				release, acquireErr := diskio.Acquire(loadCtx, texture.Path)
+				if acquireErr != nil {
+					return nil, acquireErr
+				}
+				defer release()
+				data, loadErr := modelViewerReadResourceFile(loadCtx, texture.Path, maxModelViewerBufferFileBytes)
+				if loadErr != nil {
+					if infra.IsCancellationError(loadErr) {
+						return nil, loadErr
+					}
+					t.log.Warn(
+						fmt.Sprintf(
+							"DDS direct read failed session=%q id=%q path=%q role=%q format=%q error=%v",
+							sessionID, id, texture.Path, texture.Role, texture.DDS.Format, loadErr,
+						),
+						"StaticGlb.loadForViewer",
+					)
+					return nil, fmt.Errorf("read DDS direct path=%q role=%q: %w", texture.Path, texture.Role, loadErr)
+				}
+				return data, nil
+			},
+		)
+		if directErr != nil {
+			return ModelViewerTextureTransport{}, ids, directErr
+		}
+		ids = append(ids, directID)
+	}
 	directMetadata := *texture.DDS
 	previewLimit, resample := modelViewerDDSPreviewLimit(*texture.DDS, options)
 

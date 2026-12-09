@@ -6,8 +6,6 @@ import (
 	"image"
 	"maps"
 	"math"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -306,7 +304,7 @@ func newWwmiAtlasInspector(
 		if found, ok := cache[file]; ok {
 			return found
 		}
-		if len(cache) >= maxWwmiRecoveryFiles || !strings.EqualFold(filepath.Ext(file), ".dds") {
+		if len(cache) >= maxWwmiRecoveryFiles || modelViewerResourceExtension(file) != ".dds" {
 			return wwmiAtlas{}
 		}
 		cache[file] = wwmiAtlas{}
@@ -319,24 +317,25 @@ func newWwmiAtlasInspector(
 			return wwmiAtlas{}
 		}
 		defer release()
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > remaining/2 || info.Size() > maxHintDecodeBytes {
+		decodeLimit := min(int64(maxHintDecodeBytes), remaining/2)
+		if decodeLimit <= 0 {
 			return wwmiAtlas{}
 		}
-
-		// Linear maps are rejected from the header alone, so they cost no decode budget.
-		if srgb := parseDdsSrgbState(readFilePrefix(path, 148)); srgb != nil && !*srgb {
-			return wwmiAtlas{}
-		}
-		remaining -= info.Size() * 2
-		hint := inspectWwmiTextureHint(path)
-		if hint == nil || hint.Area > maxHintDecodeArea || !isLikelyWwmiDiffuse(*hint) {
-			return wwmiAtlas{}
-		}
-		pixels, err := decodeModelViewerDDSHint(path, hint.Bytes)
+		// Bound and decode in one pass. A separate size probe would expand a
+		// compressed atlas once just to measure it, then expand it again here.
+		raw, err := modelViewerReadResourceFileWithLimits(
+			ctx, path, maxModelViewerBufferFileBytes, decodeLimit,
+		)
 		if err != nil {
 			return wwmiAtlas{}
 		}
+		decodedSize := int64(len(raw))
+		hint, pixels := inspectWwmiDDSHintBytes(raw)
+		if hint == nil || pixels == nil || hint.Area > maxHintDecodeArea || !isLikelyWwmiDiffuse(*hint) {
+			return wwmiAtlas{}
+		}
+		// Account for the decoded resource and the retained mip pixels in the shared budget.
+		remaining -= decodedSize * 2
 		found := wwmiAtlas{hint: hint, pixels: pixels}
 		cache[file] = found
 		return found

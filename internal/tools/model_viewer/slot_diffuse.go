@@ -1,15 +1,16 @@
 package modelviewer
 
 import (
+	"context"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/samber/lo"
+
+	"nahida.live/desktop/internal/diskio"
 )
 
 var modelViewerEFMIMarkerRE = regexp.MustCompile(
@@ -55,10 +56,14 @@ func modelViewerSlotTextureNumber(role string) (int, bool) {
 // slot so texture toggles still switch. The caller drops the candidates, so slot
 // roles never reach the payload.
 func attachSlotBoundDiffuse(meshes []modelViewerDirectMesh, modDir string, wwmi, efmi bool) {
+	attachSlotBoundDiffuseContext(context.Background(), meshes, modDir, wwmi, efmi)
+}
+
+func attachSlotBoundDiffuseContext(ctx context.Context, meshes []modelViewerDirectMesh, modDir string, wwmi, efmi bool) {
 	hints := make(map[string]*wwmiTextureHint)
 	hintOf := func(file string) *wwmiTextureHint {
 		// The hint reads any other file as an unknown color space, which counts as diffuse.
-		if !hashImageExtRE.MatchString(file) {
+		if !hashImageExtRE.MatchString(modelViewerResourceNameWithoutCompressionSuffix(file)) {
 			return nil
 		}
 		resolved := viewerResourcePath(modDir, file)
@@ -67,7 +72,7 @@ func attachSlotBoundDiffuse(meshes []modelViewerDirectMesh, modDir string, wwmi,
 		}
 		hint, cached := hints[resolved]
 		if !cached {
-			hint = inspectWwmiTextureHint(resolved)
+			hint = inspectWwmiTextureHintContext(ctx, resolved)
 			hints[resolved] = hint
 		}
 		return hint
@@ -77,7 +82,7 @@ func attachSlotBoundDiffuse(meshes []modelViewerDirectMesh, modDir string, wwmi,
 		return hint != nil && isLikelyWwmiDiffuse(*hint)
 	}
 	declaredColorSpace := func(file string) string {
-		if !strings.EqualFold(filepath.Ext(file), ".dds") {
+		if modelViewerResourceExtension(file) != ".dds" {
 			return ""
 		}
 		if hint := hintOf(file); hint != nil {
@@ -92,12 +97,12 @@ func attachSlotBoundDiffuse(meshes []modelViewerDirectMesh, modDir string, wwmi,
 	normalMaps := make(map[string]bool)
 	isNormalMap := func(file string) bool {
 		resolved := viewerResourcePath(modDir, file)
-		if resolved == "" || !strings.EqualFold(filepath.Ext(file), ".dds") || declaredColorSpace(file) == "srgb" {
+		if resolved == "" || modelViewerResourceExtension(file) != ".dds" || declaredColorSpace(file) == "srgb" {
 			return false
 		}
 		normal, cached := normalMaps[resolved]
 		if !cached {
-			normal = isModelViewerNormalMap(resolved)
+			normal = isModelViewerNormalMapContext(ctx, resolved)
 			normalMaps[resolved] = normal
 		}
 		return normal
@@ -319,12 +324,20 @@ func replaceNormalMapDiffuse(
 
 // Normal maps center X and Y and either omit Z or store it near full blue.
 // Sparse extreme texels must not disqualify an otherwise flat RGB normal map.
-func isModelViewerNormalMap(path string) bool {
+func isModelViewerNormalMapContext(ctx context.Context, path string) bool {
+	release, err := diskio.Acquire(ctx, path)
+	if err != nil {
+		return false
+	}
+	defer release()
+	if err := ctx.Err(); err != nil {
+		return false
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
-	decoded, err := decodeModelViewerDDSHint(path, info.Size())
+	decoded, err := decodeModelViewerDDSHintContext(ctx, path, info.Size())
 	if err != nil {
 		return false
 	}
@@ -339,7 +352,7 @@ func meshDiffuseMatches(
 	match func(*wwmiTextureHint) bool,
 ) bool {
 	matches := func(file string) bool {
-		if !strings.EqualFold(filepath.Ext(file), ".dds") {
+		if modelViewerResourceExtension(file) != ".dds" {
 			return false
 		}
 		hint := hintOf(file)

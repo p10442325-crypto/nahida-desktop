@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -587,6 +586,10 @@ func buildModelViewerDirectScannedMeshesPrepared(
 	cache *modelViewerBufferCache,
 	timing *modelViewerMeshBuildTiming,
 ) ([]modelViewerDirectMesh, []ModelViewerStateRule, error) {
+	ctx := context.Background()
+	if cache != nil && cache.ctx != nil {
+		ctx = cache.ctx
+	}
 	stageStartedAt := time.Now()
 	records, fallbackVB0, err := collectModelViewerSymbolicDrawRecords(sections, variables)
 	if err != nil {
@@ -952,11 +955,11 @@ func buildModelViewerDirectScannedMeshesPrepared(
 	attachFamilyAndStemTextures(output, sections, resources, conditionVariables)
 	attachIbComponentDumpTextures(output, sections, slices.Concat(resources, siblingTextures))
 	bindHashImageTextures(output, sections, resources, modDir, conditionVariables)
-	attachRenamedDumpDiffuse(output, sections, resources, modDir, conditionVariables)
-	attachWwmiDumpTextures(output, resources, modDir)
-	attachSlotBoundDiffuse(output, modDir, layoutName == "wwmi", efmi)
+	attachRenamedDumpDiffuseContext(ctx, output, sections, resources, modDir, conditionVariables)
+	attachWwmiDumpTexturesContext(ctx, output, resources, modDir)
+	attachSlotBoundDiffuseContext(ctx, output, modDir, layoutName == "wwmi", efmi)
 	if efmi {
-		attachEFMIMaterialMaps(output, resources, modDir)
+		attachEFMIMaterialMapsContext(ctx, output, resources, modDir)
 	}
 	releaseBorrowedSiblingTextures(output)
 	for meshIndex := range output {
@@ -1110,6 +1113,11 @@ func attachModelViewerDirectPositionOverrides(
 	for _, resource := range resources {
 		resourceMap[modelViewerNormalizeKey(resource.Name)] = resource
 	}
+	type resourceSizeResult struct {
+		bytes int64
+		err   error
+	}
+	resourceSizes := make(map[string]resourceSizeResult)
 	// sourceKeys holds the PathFoldKey of each assignment's resolved file, "" when it has none, once resolved.
 	var sourceKeys []string
 	for meshIndex := range meshes {
@@ -1187,15 +1195,31 @@ func attachModelViewerDirectPositionOverrides(
 			if err != nil {
 				continue
 			}
-			info, err := os.Stat(sourcePath)
-			if err != nil || !info.Mode().IsRegular() {
+			key := strings.ToLower(filepath.Clean(sourcePath))
+			sizeResult, measured := resourceSizes[key]
+			if !measured {
+				sizeResult.bytes, sizeResult.err = cache.resourceSize(sourcePath)
+				resourceSizes[key] = sizeResult
+				if sizeResult.err != nil && !infra.IsCancellationError(sizeResult.err) {
+					cache.diagnostics.Add(
+						fmt.Errorf(
+							"measure position override resource %s (%s): %w",
+							resource.Name, sourcePath, sizeResult.err,
+						),
+					)
+				}
+			}
+			if sizeResult.err != nil {
+				if infra.IsCancellationError(sizeResult.err) {
+					return sizeResult.err
+				}
 				continue
 			}
+			sourceBytes := sizeResult.bytes
 			stride := resource.Stride
 			if stride <= 0 {
 				stride = 40
 			}
-			key := strings.ToLower(filepath.Clean(sourcePath))
 			if existingIndex, exists := files[key]; exists {
 				variants[existingIndex].conditions = modelViewerDNFMergeExact(
 					variants[existingIndex].conditions,
@@ -1210,7 +1234,7 @@ func attachModelViewerDirectPositionOverrides(
 					conditions:  cloneModelViewerDNF(assignment.conditions),
 					sourcePath:  sourcePath,
 					stride:      stride,
-					sourceBytes: info.Size(),
+					sourceBytes: sourceBytes,
 				},
 			)
 		}

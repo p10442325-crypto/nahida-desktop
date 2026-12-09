@@ -180,6 +180,51 @@ func TestWwmiHintMipmap(t *testing.T) {
 	}
 }
 
+func TestModelViewerDDSHintMipAvailableHonorsHeaderFlagsAndDXGIFormats(t *testing.T) {
+	t.Parallel()
+
+	makeHeader := func(width, height, format, mipCount, flags uint32) []byte {
+		header := make([]byte, 148)
+		copy(header[:4], "DDS ")
+		binary.LittleEndian.PutUint32(header[4:8], 124)
+		binary.LittleEndian.PutUint32(header[8:12], flags)
+		binary.LittleEndian.PutUint32(header[12:16], height)
+		binary.LittleEndian.PutUint32(header[16:20], width)
+		binary.LittleEndian.PutUint32(header[76:80], 32)
+		binary.LittleEndian.PutUint32(header[80:84], 0x4)
+		copy(header[84:88], "DX10")
+		binary.LittleEndian.PutUint32(header[28:32], mipCount)
+		binary.LittleEndian.PutUint32(header[128:132], format)
+		return header
+	}
+
+	t.Run("ignores mip count without DDSD_MIPMAPCOUNT", func(t *testing.T) {
+		t.Parallel()
+		header := makeHeader(512, 512, 28, 2, 0x1007)
+		baseMipBytes := int64(512 * 512 * 4)
+		if !modelViewerDDSHintMipAvailable(header, int64(len(header))+baseMipBytes, 512, 512) {
+			t.Fatal("base-only DDS with an unset mip-count flag was rejected")
+		}
+	})
+
+	t.Run("requires the declared mip when DDSD_MIPMAPCOUNT is set", func(t *testing.T) {
+		t.Parallel()
+		header := makeHeader(512, 512, 28, 2, 0x21007)
+		baseMipBytes := int64(512 * 512 * 4)
+		if modelViewerDDSHintMipAvailable(header, int64(len(header))+baseMipBytes, 512, 512) {
+			t.Fatal("DDS with a flagged but truncated mip chain was accepted")
+		}
+	})
+
+	t.Run("accepts DXGI R16G16B16A16_UNORM", func(t *testing.T) {
+		t.Parallel()
+		header := makeHeader(1, 1, 11, 1, 0x1007)
+		if !modelViewerDDSHintMipAvailable(header, int64(len(header))+8, 1, 1) {
+			t.Fatal("8-byte DXGI format 11 mip was rejected")
+		}
+	})
+}
+
 func TestTextureAreaClampsUint32Overflow(t *testing.T) {
 	t.Parallel()
 	if got := textureArea(math.MaxUint32, math.MaxUint32); got != math.MaxInt {

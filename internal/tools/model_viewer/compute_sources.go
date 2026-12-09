@@ -3,10 +3,10 @@ package modelviewer
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"slices"
 
 	"nahida.live/desktop/internal/diskio"
@@ -206,7 +206,8 @@ func (t *Service) prepareModelViewerComputeSources(
 				*source = hit
 				return nil
 			}
-			if sources == nil && !packed && original.load == nil {
+			if sources == nil && !packed && original.load == nil &&
+				!modelViewerIsZstdPath(original.sourcePath) {
 				source.URL = t.protocol.LocalFileURL(original.sourcePath, true)
 				registered[key] = *source
 				return nil
@@ -268,10 +269,19 @@ func (t *Service) prepareModelViewerComputeSources(
 				return err
 			}
 			frames := &deformer.Pose.Frames
-			if frames.load == nil {
+			if frames.load == nil && !modelViewerIsZstdPath(frames.sourcePath) {
 				frames.URL = t.protocol.LocalFileURL(frames.sourcePath, true)
 			} else {
-				url, err := storeLoader(deformer.ID+".frames", *frames, frames.load)
+				frameSource := *frames
+				readFrames := frames.load
+				if readFrames == nil {
+					readFrames = func(ctx context.Context) ([]byte, error) {
+						return readModelViewerComputeRecords(
+							ctx, frameSource, nil, int(frameSource.ByteLength)/frameSource.Stride, false,
+						)
+					}
+				}
+				url, err := storeLoader(deformer.ID+".frames", *frames, readFrames)
 				if err != nil {
 					return err
 				}
@@ -338,23 +348,21 @@ func readModelViewerComputeRecords(
 	}
 	defer release()
 
-	file, err := os.Open(source.sourcePath)
+	file, err := openModelViewerResource(ctx, source.sourcePath, maxModelViewerBufferFileBytes)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() != source.ByteLength {
-		return nil, fmt.Errorf("compute source size changed: expected %d, received %d", source.ByteLength, info.Size())
+	if file.size != source.ByteLength {
+		return nil, fmt.Errorf(
+			"compute source size changed: expected %d, received %d", source.ByteLength, file.size,
+		)
 	}
 	stride := source.Stride
 	if packed {
 		stride = 28
 	}
-	if sources == nil && int64(vertexCount) > info.Size()/int64(source.Stride) {
+	if sources == nil && int64(vertexCount) > file.size/int64(source.Stride) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	output := make([]byte, vertexCount*stride)
@@ -389,7 +397,7 @@ func readModelViewerComputeRecords(
 		offset := int64(index) * int64(source.Stride)
 		if offset < start || offset+int64(source.Stride) > end {
 			n, readErr := file.ReadAt(chunk, offset)
-			if readErr != nil && readErr != io.EOF {
+			if readErr != nil && !errors.Is(readErr, io.EOF) {
 				return nil, readErr
 			}
 			start, end = offset, offset+int64(n)

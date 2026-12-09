@@ -1,12 +1,14 @@
 package modelviewer
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 
+	"nahida.live/desktop/internal/diskio"
 	"nahida.live/desktop/internal/infra"
 	"nahida.live/desktop/internal/platform"
 )
@@ -23,6 +25,7 @@ type modelViewerLoadBudget struct {
 	seen        map[string]bool
 	resolved    map[string]string
 	totalBytes  int64
+	totalLimit  int64
 }
 
 func newModelViewerLoadBudget(root string) (*modelViewerLoadBudget, error) {
@@ -31,22 +34,27 @@ func newModelViewerLoadBudget(root string) (*modelViewerLoadBudget, error) {
 		return nil, err
 	}
 	return &modelViewerLoadBudget{
-		root:     filepath.Clean(resolved),
-		seen:     make(map[string]bool),
-		resolved: make(map[string]string),
+		root:       filepath.Clean(resolved),
+		seen:       make(map[string]bool),
+		resolved:   make(map[string]string),
+		totalLimit: maxModelViewerTotalBufferBytes,
 	}, nil
 }
 
 func (b *modelViewerLoadBudget) validateResources(baseDir string, resources []modelViewerResource) error {
-	return b.validateReferencedResources(baseDir, resources, nil)
+	return b.validateReferencedResourcesContext(context.Background(), baseDir, resources, nil)
 }
 
-func (b *modelViewerLoadBudget) validateReferencedResources(
+func (b *modelViewerLoadBudget) validateReferencedResourcesContext(
+	ctx context.Context,
 	baseDir string,
 	resources []modelViewerResource,
 	referenced map[string]bool,
 ) error {
 	for _, resource := range resources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if referenced != nil && !referenced[modelViewerNormalizeKey(resource.Name)] {
 			continue
 		}
@@ -80,16 +88,39 @@ func (b *modelViewerLoadBudget) validateReferencedResources(
 				fmt.Sprintf("Model Viewer resource is not a regular file: %s", resource.Filename),
 			)
 		}
-		if info.Size() > maxModelViewerBufferFileBytes {
+		resourceBytes := info.Size()
+		if modelViewerIsZstdPath(path) {
+			release, acquireErr := diskio.Acquire(ctx, path)
+			if acquireErr != nil {
+				return acquireErr
+			}
+			resourceBytes, statErr = modelViewerResourceDecodedSize(ctx, path, maxModelViewerBufferFileBytes)
+			release()
+			if statErr != nil {
+				if infra.IsCancellationError(statErr) {
+					return statErr
+				}
+				contractErr := infra.ContractError(fmt.Sprintf(
+					"Compressed buffer is invalid or exceeds the 512 MiB decoded limit: %s",
+					resource.Filename,
+				))
+				return fmt.Errorf("%w: %w", contractErr, statErr)
+			}
+		}
+		if resourceBytes > maxModelViewerBufferFileBytes {
 			return infra.ContractError(
-				fmt.Sprintf("Buffer file is too large (%.1f MiB).", float64(info.Size())/1048576),
+				fmt.Sprintf("Buffer file is too large (%.1f MiB decoded).", float64(resourceBytes)/1048576),
 			)
 		}
-		if b.totalBytes+info.Size() > maxModelViewerTotalBufferBytes {
-			return infra.ContractError("Mod buffer data exceeds the 2 GiB safety limit.")
+		totalLimit := b.totalLimit
+		if totalLimit <= 0 {
+			totalLimit = maxModelViewerTotalBufferBytes
+		}
+		if resourceBytes > totalLimit-b.totalBytes {
+			return infra.ContractError("Mod buffer data exceeds the 2 GiB decoded safety limit.")
 		}
 		b.seen[strings.ToLower(path)] = true
-		b.totalBytes += info.Size()
+		b.totalBytes += resourceBytes
 	}
 	return nil
 }
@@ -236,7 +267,7 @@ func resolveModelViewerModBufferPath(modDir, filename string) (string, bool) {
 }
 
 func isModelViewerBufferResource(resource modelViewerResource) bool {
-	extension := strings.ToLower(filepath.Ext(resource.Filename))
+	extension := modelViewerResourceExtension(resource.Filename)
 	return resource.Stride > 0 || extension == ".buf" || extension == ".vb" || extension == ".ib" ||
 		strings.Contains(strings.ToUpper(resource.Format), "UINT")
 }

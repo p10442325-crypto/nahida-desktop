@@ -1,6 +1,7 @@
 package modelviewer
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -218,6 +219,32 @@ func TestModelViewerSafetyRejectsOversizedBufferBeforeRead(t *testing.T) {
 	err = budget.validateResources(root, []modelViewerResource{{Name: "Huge", Filename: "huge.buf", Stride: 40}})
 	if err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestModelViewerSafetyCountsDecodedZstdBytesAcrossFiles(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first.buf.zst")
+	second := filepath.Join(root, "second.buf.zst")
+	firstData := bytes.Repeat([]byte{0x31}, 40<<10)
+	secondData := bytes.Repeat([]byte{0x72}, 40<<10)
+	writeModelViewerZstdTestFile(t, first, firstData)
+	writeModelViewerZstdTestFile(t, second, secondData)
+
+	budget, err := newModelViewerLoadBudget(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget.totalLimit = 64 << 10
+	err = budget.validateResources(root, []modelViewerResource{
+		{Name: "First", Filename: "first.buf.zst", Stride: 4},
+		{Name: "Second", Filename: "second.buf.zst", Stride: 4},
+	})
+	if err == nil || !strings.Contains(err.Error(), "2 GiB decoded safety limit") {
+		t.Fatalf("decoded aggregate limit error = %v", err)
+	}
+	if budget.totalBytes != int64(len(firstData)) {
+		t.Fatalf("charged decoded bytes = %d, want %d", budget.totalBytes, len(firstData))
 	}
 }
 

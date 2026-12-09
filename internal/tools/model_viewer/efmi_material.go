@@ -1,6 +1,7 @@
 package modelviewer
 
 import (
+	"context"
 	"encoding/binary"
 	"image"
 	"math"
@@ -12,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
+
+	"nahida.live/desktop/internal/diskio"
 )
 
 const (
@@ -62,17 +65,22 @@ var (
 	efmiNamedHighlightRE = regexp.MustCompile(`(?i)face[^/\\]*(?:_hl_m|high[ _-]*light)\b`)
 )
 
-// attachEFMIMaterialMaps recovers the light and normal maps that unlabeled EFMI
-// mods bind beside their diffuse, either at the slots after it or as hash
+// attachEFMIMaterialMapsContext recovers the light and normal maps that unlabeled
+// EFMI mods bind beside their diffuse, either at the slots after it or as hash
 // replacements that dumped the same component list. Roles a name already
 // settled stay as they are.
-func attachEFMIMaterialMaps(meshes []modelViewerDirectMesh, resources []modelViewerResource, modDir string) {
+func attachEFMIMaterialMapsContext(
+	ctx context.Context,
+	meshes []modelViewerDirectMesh,
+	resources []modelViewerResource,
+	modDir string,
+) {
 	cache := make(map[string]string)
 	classify := func(resource, file string) string {
 		key := slashPath(file)
 		role, cached := cache[key]
 		if !cached {
-			role = classifyEFMIMaterialMap(resource, file, modDir)
+			role = classifyEFMIMaterialMapContext(ctx, resource, file, modDir)
 			cache[key] = role
 		}
 		return role
@@ -239,14 +247,14 @@ func attachEFMIDumpMaps(
 	}
 }
 
-// classifyEFMIMaterialMap returns the role of a texture that may be a light or
-// normal map, or "" for anything else. An unnamed map is told apart by its red
-// and green channels: normal XY stay near the center of the unit disk, while the
-// light map holds opposite extremes there (red near 0, green near 1).
-func classifyEFMIMaterialMap(resource, file, modDir string) string {
+// classifyEFMIMaterialMapContext returns the role of a texture that may be a
+// light or normal map, or "" for anything else. An unnamed map is told apart by
+// its red and green channels: normal XY stay near the center of the unit disk,
+// while the light map holds opposite extremes there (red near 0, green near 1).
+func classifyEFMIMaterialMapContext(ctx context.Context, resource, file, modDir string) string {
 	label := resource + " " + filepath.Base(slashPath(file))
 	if efmiNamedRampMapRE.MatchString(label) {
-		return classifyEFMIRampMap(file, modDir)
+		return classifyEFMIRampMapContext(ctx, file, modDir)
 	}
 	switch {
 	case efmiNamedSDFMaskRE.MatchString(label):
@@ -263,12 +271,17 @@ func classifyEFMIMaterialMap(resource, file, modDir string) string {
 		return efmiLightMapRole
 	}
 	path := viewerResourcePath(modDir, file)
-	if path == "" || !strings.EqualFold(filepath.Ext(path), ".dds") {
+	if path == "" || modelViewerResourceExtension(path) != ".dds" {
 		return ""
 	}
+	release, err := diskio.Acquire(ctx, path)
+	if err != nil {
+		return ""
+	}
+	defer release()
 
-	header := readFilePrefix(path, 148)
-	if len(header) < 128 {
+	header, err := modelViewerReadResourcePrefix(ctx, path, 148, maxModelViewerBufferFileBytes)
+	if err != nil || len(header) < 128 {
 		return ""
 	}
 	if min(binary.LittleEndian.Uint32(header[12:16]), binary.LittleEndian.Uint32(header[16:20])) <
@@ -295,7 +308,7 @@ func classifyEFMIMaterialMap(resource, file, modDir string) string {
 	if err != nil {
 		return ""
 	}
-	decoded, err := decodeModelViewerDDSHint(path, info.Size())
+	decoded, err := decodeModelViewerDDSHintContext(ctx, path, info.Size())
 	if err != nil {
 		return ""
 	}
@@ -312,16 +325,21 @@ func classifyEFMIMaterialMap(resource, file, modDir string) string {
 	return role
 }
 
-func classifyEFMIRampMap(file, modDir string) string {
+func classifyEFMIRampMapContext(ctx context.Context, file, modDir string) string {
 	path := viewerResourcePath(modDir, file)
-	if path == "" || !strings.EqualFold(filepath.Ext(path), ".dds") {
+	if path == "" || modelViewerResourceExtension(path) != ".dds" {
 		return ""
 	}
+	release, err := diskio.Acquire(ctx, path)
+	if err != nil {
+		return ""
+	}
+	defer release()
 	info, err := os.Stat(path)
 	if err != nil {
 		return ""
 	}
-	decoded, err := decodeModelViewerDDSHint(path, info.Size())
+	decoded, err := decodeModelViewerDDSHintContext(ctx, path, info.Size())
 	if err != nil || !efmiIsDiffRamp(decoded) {
 		return ""
 	}
